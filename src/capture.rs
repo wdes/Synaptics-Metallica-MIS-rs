@@ -841,14 +841,14 @@ pub fn bitpack(input: &[u8]) -> (u8, u8, Vec<u8>) {
     let total_bytes = total_bits.div_ceil(8);
     let mut out = vec![0u8; total_bytes];
 
-    // Upstream concatenates reversed-input bytes' bitstrings into a
-    // single MSB-first integer, then writes that integer LE. Result:
-    // value at reversed-position 0 (= original last byte) ends up in
-    // the LOWEST bits of the LE output (bits 0..u). Each subsequent
-    // reversed-position value occupies the next u bits up.
-    for (rev_pos, b) in input.iter().rev().enumerate() {
+    // Upstream builds `int(''.join(bits[::-1]), 2)` and writes it LE:
+    // the reversed list puts the ORIGINAL LAST byte in the MOST
+    // significant bits, so the ORIGINAL FIRST byte ends up in the
+    // lowest bits (bits 0..u). Element i therefore occupies bits
+    // i*u .. (i+1)*u of the LE output.
+    for (pos_idx, b) in input.iter().enumerate() {
         let value = (*b - m) as u32;
-        let bit_off = rev_pos * u as usize;
+        let bit_off = pos_idx * u as usize;
         // Write `u` bits of `value` starting at bit position `bit_off`.
         for i in 0..u as usize {
             let bit = (value >> i) & 1;
@@ -2010,8 +2010,8 @@ mod tests {
         let (u, m, body) = bitpack(&[0x10, 0x11, 0x10]);
         assert_eq!(u, 1);
         assert_eq!(m, 0x10);
-        // Reversed input deltas: [0, 1, 0]. As LE bit stream:
-        //   bit 0 = 0, bit 1 = 1, bit 2 = 0  → byte 0 = 0b010 = 0x02.
+        // Deltas [0, 1, 0]; element i sits at bit i (symmetric input,
+        // so order-insensitive) → byte 0 = 0b010 = 0x02.
         assert_eq!(body, vec![0x02]);
     }
 
@@ -2021,8 +2021,21 @@ mod tests {
         let (u, m, body) = bitpack(&[0x00, 0xff]);
         assert_eq!(u, 8);
         assert_eq!(m, 0);
-        // Reversed: [0xff, 0x00]. LE-packed at u=8: byte 0 = 0xff, byte 1 = 0x00.
-        assert_eq!(body, vec![0xff, 0x00]);
+        // Upstream: first element in the lowest bits → [0x00, 0xff].
+        // (python-validity `bitpack(b'\x00\xff')` == (8, 0, b'\x00\xff').)
+        assert_eq!(body, vec![0x00, 0xff]);
+    }
+
+    /// Element order regression: python-validity
+    /// `bitpack(bytes([1,2,3,4]))` == (2, 1, b'\xe4') — the FIRST
+    /// element lands in the lowest bits. Getting this backwards
+    /// mirrors the factory calibration values inside the cmd-02
+    /// Update Transform chunk (0x43) and makes the sensor report
+    /// phantom touches / stall mid-capture.
+    #[test]
+    fn bitpack_element_order_matches_upstream() {
+        assert_eq!(bitpack(&[1, 2, 3, 4]), (2, 1, vec![0xe4]));
+        assert_eq!(bitpack(&[5, 5, 6]), (1, 5, vec![0x04]));
     }
 
     /// Round-trip property: total packed-byte length matches the
