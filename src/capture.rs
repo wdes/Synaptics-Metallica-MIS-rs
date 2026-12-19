@@ -458,13 +458,13 @@ pub fn line_update_type_1(
         CaptureMode::Calibrate => {}
     }
 
-    // CALIBRATE on this device works without the line-update bundle —
-    // we send raw scan requests during the initial 3-iteration
-    // baseline. IDENTIFY/ENROLL must include the bundle or the
-    // matcher reads sensor noise into the wrong bins.
-    if mode == CaptureMode::Calibrate {
-        return;
-    }
+    // NOTE: CALIBRATE gets the full line-update bundle too, exactly
+    // like upstream `line_update_type_1` (no early-out for calibrate).
+    // Iteration 0 carries calibration_blob + bitpacked factory values;
+    // later iterations also carry the accumulated calib_data offsets.
+    // Skipping it makes the device calibrate against the wrong analog
+    // baseline, and the resulting calib_data makes IDENTIFY/ENROLL
+    // report a phantom finger the instant capture starts.
 
     // ---- 0x44 Interleave (constant: <u32 1>) ----
     chunks.push(Chunk { kind: 0x0044, body: 1u32.to_le_bytes().to_vec() });
@@ -1302,8 +1302,12 @@ mod tests {
             &[],
         )
         .unwrap();
-        // Total length is fully determined by the inputs.
-        assert_eq!(pkt.len(), 657);
+        // Total length is fully determined by the inputs. 657 B of
+        // program + reply-config, plus the upstream line-update bundle
+        // (0x44 interleave, 0x30 line update, 0x43 transform) that
+        // CALIBRATE carries just like IDENTIFY/ENROLL. With real
+        // factory values (112 B) python-validity emits 885 B.
+        assert_eq!(pkt.len(), 813);
         // Header (5 bytes) + first chunk-list bytes are deterministic.
         // First 32 bytes lock in the 5-byte cmd header, the empty 0x23
         // chunk, the 0x20 chunk's body, and the start of the 0x32 chunk.
@@ -1341,7 +1345,7 @@ mod tests {
             &[],
         )
         .unwrap();
-        // Calibrate is 657 bytes; identify adds:
+        // The calibrate program core is 657 bytes; identify adds:
         //   0x4e: 4 hdr + 40 body = 44 bytes
         //   0x2e: 4 hdr + 28 body = 32 bytes
         //   0x44: 4 hdr + 4 body  =  8 bytes (interleave constant)

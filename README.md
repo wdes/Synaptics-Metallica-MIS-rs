@@ -214,7 +214,8 @@ The hardest part of bringing this sensor up wasn't TLS — it was the
 The capture command (`cmd 0x02`) carries a stream of TLV chunks that
 the device interprets as a tiny sensor program: which scan-line
 schedule to run, where to put pixels, which transforms to apply. For
-calibration we send a small program (657 bytes) and read back raw
+calibration we send a small program (885 bytes on the first pass; it
+grows once per-line offsets accumulate) and read back raw
 pixels on EP 0x82. For identify/enroll we have to bake the calibration
 data *into* the program as per-line offsets — without those, the
 matcher reads sensor noise and fires a phantom-touch sentinel.
