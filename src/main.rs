@@ -1511,6 +1511,7 @@ fn enroll_cmd(subtype: u16, sid_string: &str, yes: bool, use_saved_calib: bool) 
             // Wait for the finger event (b[0]==2).
             loop {
                 let evt = chan.wait_int()?;
+                log::debug!("finger-wait int: {}", hex(&evt));
                 if evt.first() == Some(&0x02) {
                     break;
                 }
@@ -1519,17 +1520,41 @@ fn enroll_cmd(subtype: u16, sid_string: &str, yes: bool, use_saved_calib: bool) 
             let _ = std::io::stdout().flush();
 
             // Wait for capture-complete (b[0]==3 with bit 0x04 set).
+            // Mirrors python-validity `sensor.py:capture`: any interrupt
+            // other than type 3 here aborts this capture attempt (upstream
+            // raises and the enroll loop retries). Silently skipping it
+            // instead leaves us blocked on EP 0x83 forever.
+            let mut unexpected: Option<Vec<u8>> = None;
             loop {
                 let evt = chan.wait_int()?;
-                if evt.first() == Some(&0x03) && evt.len() >= 3 && (evt[2] & 0x04) != 0 {
+                log::debug!("capture int: {}", hex(&evt));
+                if evt.first() != Some(&0x03) {
+                    unexpected = Some(evt);
                     break;
                 }
+                if evt.len() >= 3 && (evt[2] & 0x04) != 0 {
+                    break;
+                }
+            }
+            if let Some(evt) = unexpected {
+                // Upstream's `finally: tls.app(b'\x04')` — stop the capture.
+                let _ = session.cmd(chan, &[0x04]);
+                println!(
+                    "\r  ✗ Capture interrupted (event {}) — lift and press again.   ",
+                    hex(&evt)
+                );
+                let _ = session.cmd(chan, &build_enrollment_mode(0));
+                continue;
             }
 
             // get_prg_status2: error == 0 = good scan. Anything else
             // (we observe 0x00080000 ≈ "low quality" on this device) is
             // a "skip this iteration" signal upstream.
-            let resp = session.cmd(chan, &[0x51, 0x00, 0x20, 0x00, 0x00])?;
+            let resp = session.cmd(chan, &[0x51, 0x00, 0x20, 0x00, 0x00]);
+            // Upstream `capture()` always ends with `tls.app(b'\x04')`
+            // (capture stop / cleanup), success or not.
+            let _ = session.cmd(chan, &[0x04]);
+            let resp = resp?;
             let (status, payload) = split_status(&resp)?;
             if status != 0 {
                 println!("\r  ✗ Device error: {}                          ", fmt_status(status));
